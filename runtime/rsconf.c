@@ -86,6 +86,7 @@ DEFobjCurrIf(ruleset) DEFobjCurrIf(module) DEFobjCurrIf(conf) DEFobjCurrIf(glbl)
     /* exported static data */
     rsconf_t *runConf = NULL; /* the currently running config */
 rsconf_t *loadConf = NULL; /* the config currently being loaded (no concurrent config load supported!) */
+static const char cfgModRefSrc[] = "cfgmodules";
 
 /* hardcoded standard templates (used for defaults) */
 static uchar template_DebugFormat[] =
@@ -319,20 +320,32 @@ static rsRetVal rsconfConstructFinalize(rsconf_t __attribute__((unused)) * pThis
 }
 
 
-/* call freeCnf() module entry points AND free the module entries themselfes.
+/* call freeCnf() module entry points.
+ * Module references are released later, after all other config-owned objects
+ * that may still call back into those modules have been destroyed.
  */
 static void freeCnf(rsconf_t *pThis) {
-    cfgmodules_etry_t *etry, *del;
+    cfgmodules_etry_t *etry;
     etry = pThis->modules.root;
     while (etry != NULL) {
         if (etry->pMod->beginCnfLoad != NULL) {
             dbgprintf("calling freeCnf(%p) for module '%s'\n", etry->modCnf, (char *)module.GetName(etry->pMod));
             etry->pMod->freeCnf(etry->modCnf);
         }
+        etry = etry->next;
+    }
+}
+
+static void releaseCnfModRefs(rsconf_t *pThis) {
+    cfgmodules_etry_t *etry, *del;
+    etry = pThis->modules.root;
+    while (etry != NULL) {
         del = etry;
         etry = etry->next;
+        module.Release(cfgModRefSrc, &del->pMod);
         free(del);
     }
+    pThis->modules.root = NULL;
 }
 
 /* destructor for the rsconf object */
@@ -363,6 +376,7 @@ BEGINobjDestruct(rsconf) /* be sure to specify the object type also in END and C
     lookupDestroyCnf();
     ratelimit_cfgsDestruct(&pThis->ratelimit_cfgs);
     llDestroy(&(pThis->rulesets.llRulesets));
+    releaseCnfModRefs(pThis);
 ENDobjDestruct(rsconf)
 
 
